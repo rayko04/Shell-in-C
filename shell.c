@@ -1,0 +1,55 @@
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main(void) {
+
+    do {
+        char* line = NULL;
+        size_t bufsize = 0; 
+        ssize_t characters;
+
+        printf("myshell>");
+        fflush(stdout);
+
+        characters = getline(&line, &bufsize, stdin);
+        if (characters == -1) { printf("\n"); return 0; }//EOF ctrl-d
+        
+        char* argv[64];
+        char* token = strtok(line, " \t\n");
+        int i = 0;
+        while (token != NULL) {
+            argv[i] = token;
+            token = strtok(NULL, " \t\n");
+
+            i++;
+        }
+        argv[i] = NULL;
+
+        if(argv[0] == NULL) {free(line); continue; }
+
+        pid_t pid = fork();
+
+        if (pid == 0) {
+            //child
+            if (execvp(argv[0], argv) == -1) {
+                perror("execvp failed.");
+                exit(1);
+            }
+        }
+        else if (pid > 0) {
+            //parent
+            waitpid(pid, 0, 0);
+        }
+        else {
+            perror("Fork failed.");
+            exit(1);
+        }
+        
+        free(line);
+
+    } while (1);
+}
