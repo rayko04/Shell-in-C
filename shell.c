@@ -4,6 +4,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <linux/limits.h>
 
 char* readInput() {
     char* line = NULL;
@@ -13,8 +14,11 @@ char* readInput() {
     printf("myshell>");
     fflush(stdout);
 
-    characters = getline(&line, &bufsize, stdin);
-    if (characters == -1) { printf("\n"); return NULL; }//EOF ctrl-d
+    // getline allocates on heap so must free.
+    characters = getline(&line, &bufsize, stdin);   
+
+    //EOF ctrl-d
+    if (characters == -1) { printf("\n"); return NULL; }
 
     return line;
 }
@@ -40,7 +44,7 @@ void forkAndExec(char** argv) {
     if (pid == 0) {
         //child
         if (execvp(argv[0], argv) == -1) {
-            perror("execvp failed.");
+            perror("execvp");
             exit(1);
         }
     }
@@ -49,23 +53,55 @@ void forkAndExec(char** argv) {
         waitpid(pid, 0, 0);
     }
     else {
-        perror("Fork failed.");
-        exit(1);
+        perror("fork");
+        exit(EXIT_FAILURE);
     }
+}
+
+void execCmd(char** argv) {
+
+    if (strcmp(argv[0], "exit") == 0) {
+        exit(EXIT_SUCCESS);
+    }
+    else if (strcmp(argv[0], "pwd") == 0) {
+        char cwd[PATH_MAX];
+        
+        if (getcwd(cwd, sizeof(cwd)) != NULL)
+            printf("%s\n", cwd);
+        else
+            perror("getcwd");
+    }
+    else if (strcmp(argv[0], "cd") == 0) {
+        const char* path;
+        if (argv[1] == NULL)
+            path = getenv("HOME");
+        else 
+            path = argv[1]; 
+
+        if (path == NULL || chdir(path) != 0) {
+            perror("chdir");
+        }
+    }
+    else 
+        forkAndExec(argv);
 }
 
 int main(void) {
 
     do {
         char* line = readInput();
-        if (line == NULL)   break;  //EOF
+
+        //EOF
+        if (line == NULL)   break; 
+
         char* argv[64];
         parse(line, argv);
 
         if(argv[0] == NULL) {free(line); continue; }
-        forkAndExec(argv);
-        
-        free(line);
+        execCmd(argv);
+
+        //allocated by getline
+        free(line); 
  
     } while (1);
 
