@@ -160,30 +160,15 @@ void readFromFile(struct Command* cmd) {
     if (close(fd) == -1)    {perror("close");   exit(1);}
 }
 
-void forkAndExec(struct Command* cmd) {
-    pid_t pid = fork();
-
-    if (pid == 0) {
-        //child
-        if (cmd->input_file)    readFromFile(cmd);
-        if (cmd->output_file)   writeToFile(cmd);
-
-        if (execvp(cmd->argv[0], cmd->argv) == -1) {
-            perror("execvp");
-            exit(1);
-        }
-    }
-    else if (pid > 0) {
-        //parent
-        waitpid(pid, 0, 0);
-    }
-    else {
-        perror("fork");
-        exit(EXIT_FAILURE);
-    }
+int isBuiltIn(struct Command* cmd) {
+    return strcmp(cmd->argv[0], "cd") == 0 || strcmp(cmd->argv[0], "pwd") == 0 || strcmp(cmd->argv[0], "exit") == 0;
 }
 
-void execCmd(struct Command* cmd) {
+int runsInParent(struct Command* cmd) {
+    return strcmp(cmd->argv[0], "cd") == 0 || strcmp(cmd->argv[0], "exit") == 0;
+}
+
+void runBuiltIn(struct Command* cmd) {
 
     if (strcmp(cmd->argv[0], "exit") == 0) {
         exit(EXIT_SUCCESS);
@@ -207,8 +192,47 @@ void execCmd(struct Command* cmd) {
             perror("chdir");
         }
     }
-    else 
-        forkAndExec(cmd);
+    else {
+        printf("command error.\n");
+    }
+}
+
+void execSingle(struct Command* cmd) {
+
+    // built-in running in parent donot implement redirection or  
+    // piping since current such commands (cd, exit) donot require it.
+    if(isBuiltIn(cmd) && runsInParent(cmd)) {
+        runBuiltIn(cmd);
+        return;
+    }
+
+    pid_t pid = fork();
+
+    if (pid == 0) {
+        //child
+        if (cmd->input_file)    readFromFile(cmd);
+        if (cmd->output_file)   writeToFile(cmd);
+
+        //built-in that can runs in child
+        if (isBuiltIn(cmd)) {
+            runBuiltIn(cmd);
+            exit(EXIT_SUCCESS);
+        }
+
+        if (execvp(cmd->argv[0], cmd->argv) == -1) {
+            perror("execvp");
+            exit(1);
+        }
+    }
+    else if (pid > 0) {
+        //parent
+        waitpid(pid, 0, 0);
+    }
+    else {
+        perror("fork");
+        exit(EXIT_FAILURE);
+    }
+
 }
 
 void execPipe(struct Command *cmd, int ncmd) {
@@ -232,7 +256,7 @@ void execPipe(struct Command *cmd, int ncmd) {
         //  CHILD
         if (pid == 0) {
 
-            // stdin
+            // stdin (input from prev pipe)
             if (prev_read != -1) {
                 if (dup2(prev_read, STDIN_FILENO) == -1) {
                     perror("dup2");
@@ -240,7 +264,7 @@ void execPipe(struct Command *cmd, int ncmd) {
                 }
             }
 
-            //  stdout
+            //  stdout (output to next pipe)
             if (i < ncmd - 1) {
                 if (dup2(fd[1], STDOUT_FILENO) == -1) {
                     perror("dup2");
@@ -263,6 +287,11 @@ void execPipe(struct Command *cmd, int ncmd) {
             if (i < ncmd - 1) {
                 close(fd[0]);
                 close(fd[1]);
+            }
+
+            if (isBuiltIn(&cmd[i])) {
+                runBuiltIn(&cmd[i]);
+                exit(EXIT_SUCCESS);
             }
 
             execvp(cmd[i].argv[0], cmd[i].argv);
@@ -301,7 +330,7 @@ int main(void) {
 
         if (cmd[0].argv[0] == NULL) {free(line); continue;}
         if (ncmds == 1)    
-            execCmd(&cmd[0]);
+            execSingle(&cmd[0]);
         else
             execPipe(cmd, ncmds);
 
