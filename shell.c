@@ -7,6 +7,8 @@
 #include <linux/limits.h>
 #include <fcntl.h>
 
+#define MAX_COMMANDS 16
+
 struct Command {
     char* argv[64];
     char* output_file;
@@ -45,74 +47,97 @@ int parse(char* line, struct Command* cmd) {
     
     char* token = strtok(line, " \t\n");
 
-    int i = 0;
+    int i = 0, cmd_i = 0;
     while (token != NULL) {
+        
+        //pipe
+        if (strcmp(token, "|") == 0) {
+            //if cmd is just "|"
+            if (i == 0) {printf("syntax error.\n"); return -1;}
+            cmd[cmd_i].argv[i] = NULL;
+            if(cmd_i >= MAX_COMMANDS-1)   {printf("TOO MANY COMMANDS.\n"); return -1;}
+            
+            cmd_i++;
+            i = 0;
+
+            token = strtok(NULL, " \t\n");
+            if (token == NULL) {
+                printf("syntax error: expected command.\n");
+                return -1;
+            }
+            if (isOperator(token)) {
+                printf("syntax error: expected command.\n");
+                return -1;
+            }
+            cmd[cmd_i].argv[i] = token;
+            i++;
+        }
         //output redirection
-        if (strcmp(token, ">") == 0) {
+        else if (strcmp(token, ">") == 0) {
             //multiple output redirections
-            if (cmd->output_file != NULL) {printf("multiple output redirection.\n"); return 1;}
+            if (cmd[cmd_i].output_file != NULL) {printf("multiple output redirection.\n"); return 1;}
             token = strtok(NULL, " \t\n");
 
             if (token == NULL) {
                 printf("syntax error: expected filename.\n");
-                return 1;
+                return -1;
             }
             if (isOperator(token)) {
                 printf("syntax error: expected filename.\n");
-                return 1;
+                return -1;
             }
-            cmd->output_file = token;
+            cmd[cmd_i].output_file = token;
 
-            printf("Output redirected to: %s\n", cmd->output_file);
+            printf("Output redirected to: %s\n", cmd[cmd_i].output_file);
         }
         //input redirection
         else if(strcmp(token, "<") == 0) {
             //multiple input redirections
-            if (cmd->input_file != NULL) {printf("multiple input redirection.\n"); return 1;}
+            if (cmd[cmd_i].input_file != NULL) {printf("multiple input redirection.\n"); return 1;}
             token = strtok(NULL, " \t\n");
             
             if (token == NULL) {
                 printf("syntax error: expected filename.\n");
-                return 1;
+                return -1;
             }
             if (isOperator(token)) {
                 printf("syntax error: expected filename.\n");
-                return 1;
+                return -1;
             }
-            cmd->input_file = token;
+            cmd[cmd_i].input_file = token;
 
-            printf("Input redirected to: %s\n", cmd->input_file);
+            printf("Input redirected to: %s\n", cmd[cmd_i].input_file);
         }
         //append redirection
         else if (strcmp(token, ">>") == 0) {
             //multiple output redirections
-            if (cmd->output_file != NULL) {printf("multiple output redirection.\n"); return 1;}
+            if (cmd[cmd_i].output_file != NULL) {printf("multiple output redirection.\n"); return 1;}
             token = strtok(NULL, " \t\n");
             
             if (token == NULL) {
                 printf("syntax error: expected filename.\n");
-                return 1;
+                return -1;
             }
             if (isOperator(token)) {
                 printf("invalid syntax: expected filename.\n");
-                return 1;
+                return -1;
             }
-            cmd->output_file = token;
-            cmd->append = 1;
+            cmd[cmd_i].output_file = token;
+            cmd[cmd_i].append = 1;
 
-            printf("Output redirected to: %s\n", cmd->output_file);
+            printf("Output redirected to: %s\n", cmd[cmd_i].output_file);
         }
 
         else {
-            cmd->argv[i] = token;
+            cmd[cmd_i].argv[i] = token;
             i++;
         }
 
         token = strtok(NULL, " \t\n");
     }
 
-    cmd->argv[i] = NULL;
-    return 0;
+    cmd[cmd_i].argv[i] = NULL;
+    return cmd_i+1;
 }
 
 void writeToFile(struct Command* cmd) {
@@ -186,6 +211,82 @@ void execCmd(struct Command* cmd) {
         forkAndExec(cmd);
 }
 
+void execPipe(struct Command *cmd, int ncmd) {
+
+    int prev_read = -1;
+
+    for (int i = 0; i < ncmd; i++) {
+
+        int fd[2];
+
+        // Every command except the last needs a new pipe.
+        if (i < ncmd - 1) {
+            if (pipe(fd) == -1) {
+                perror("pipe");
+                exit(EXIT_FAILURE);
+            }
+        }
+
+        pid_t pid = fork();
+
+        //  CHILD
+        if (pid == 0) {
+
+            // stdin
+            if (prev_read != -1) {
+                if (dup2(prev_read, STDIN_FILENO) == -1) {
+                    perror("dup2");
+                    exit(EXIT_FAILURE);
+                }
+            }
+
+            //  stdout
+            if (i < ncmd - 1) {
+                if (dup2(fd[1], STDOUT_FILENO) == -1) {
+                    perror("dup2");
+                    exit(EXIT_FAILURE);
+                }
+            }
+
+            // input redirection
+            if (cmd[i].input_file)
+                readFromFile(&cmd[i]);
+
+            // output redirection
+            if (cmd[i].output_file)
+                writeToFile(&cmd[i]);
+
+            // Close unused descriptors.
+            if (prev_read != -1)
+                close(prev_read);
+
+            if (i < ncmd - 1) {
+                close(fd[0]);
+                close(fd[1]);
+            }
+
+            execvp(cmd[i].argv[0], cmd[i].argv);
+
+            perror("execvp");
+            exit(EXIT_FAILURE);
+        }
+
+    // PARENT
+
+        if (prev_read != -1)
+            close(prev_read);
+
+        if (i < ncmd - 1) {
+            close(fd[1]);          // parent doesn't write
+            prev_read = fd[0];     // save read end for next child
+        }
+    }
+
+    // Wait for all children.
+    for (int i = 0; i < ncmd; i++)
+        wait(NULL);
+}
+
 int main(void) {
 
     do {
@@ -194,11 +295,15 @@ int main(void) {
         //EOF
         if (line == NULL)   break; 
 
-        struct Command cmd = {0};   //initialize  to NULL/0  
-        if (parse(line, &cmd) == 1) { free(line); continue; }
+        struct Command cmd[MAX_COMMANDS] = {0};   //initialize  to NULL/0  
+        int ncmds = parse(line, cmd);
+        if (ncmds == -1) { free(line); continue; }
 
-        if(cmd.argv[0] == NULL) {free(line); continue; }
-        execCmd(&cmd);
+        if (cmd[0].argv[0] == NULL) {free(line); continue;}
+        if (ncmds == 1)    
+            execCmd(&cmd[0]);
+        else
+            execPipe(cmd, ncmds);
 
         //allocated by getline
         free(line); 
@@ -207,3 +312,4 @@ int main(void) {
 
     return 0;
 }
+
